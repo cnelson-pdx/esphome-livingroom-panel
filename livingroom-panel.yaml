@@ -1,0 +1,2342 @@
+####################################################################
+# Guition ESP32-S3-4848S040 - 4" 480x480 Smart Display
+# 5-page layout with bottom tab bar
+#
+# PAGE 1: Home (EV Charging)
+# PAGE 2: TV Control
+# PAGE 3: Thermostat
+# PAGE 4: Lights & Switches
+# PAGE 5: Doors
+####################################################################
+substitutions:
+  device_name: livingroom-panel
+  friendly_name: "Living Room Panel"
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+  on_boot:
+    - priority: -100
+      then:
+        - light.turn_on:
+            id: display_backlight
+            brightness: 100%
+esp32:
+  board: esp32-s3-devkitc-1
+  variant: esp32s3
+  flash_size: 16MB
+  framework:
+    type: esp-idf
+psram:
+  mode: octal
+  speed: 80MHz
+logger:
+api:
+  encryption:
+    key: !secret api_encryption_key
+ota:
+  - platform: esphome
+    password: !secret ota_password
+    on_begin:
+      - light.turn_off:
+          id: display_backlight
+          transition_length: 0s
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "${friendly_name} Fallback"
+    password: !secret fallback_password
+captive_portal:
+####################################################################
+# BACKLIGHT
+####################################################################
+output:
+  - platform: ledc
+    id: backlight_output
+    pin: GPIO38
+    frequency: 150Hz
+    min_power: 0.01
+    zero_means_zero: true
+light:
+  - platform: monochromatic
+    name: "Backlight"
+    id: display_backlight
+    output: backlight_output
+    restore_mode: ALWAYS_ON
+    default_transition_length: 1s
+####################################################################
+# GLOBALS
+####################################################################
+globals:
+  - id: screensaver_active
+    type: bool
+    restore_value: false
+    initial_value: "false"
+  - id: active_page
+    type: int
+    restore_value: false
+    initial_value: "0"
+####################################################################
+# I2C (GT911 touch)
+####################################################################
+i2c:
+  id: i2c_bus
+  sda: GPIO19
+  scl:
+    number: GPIO45
+    ignore_strapping_warning: true
+  scan: true
+####################################################################
+# TOUCHSCREEN
+####################################################################
+touchscreen:
+  - platform: gt911
+    id: my_touchscreen
+    i2c_id: i2c_bus
+    transform:
+      mirror_x: true
+      mirror_y: true
+    on_touch:
+      then:
+        - if:
+            condition:
+              lambda: "return id(screensaver_active);"
+            then:
+              - globals.set:
+                  id: screensaver_active
+                  value: "false"
+              - light.turn_on:
+                  id: display_backlight
+                  brightness: 100%
+                  transition_length: 0.25s
+              - delay: 0.3s
+              - lvgl.widget.update:
+                  id: tab_bar
+                  hidden: false
+              - if:
+                  condition:
+                    lambda: "return id(active_page) == 1;"
+                  then:
+                    - lvgl.page.show: page_tv
+              - if:
+                  condition:
+                    lambda: "return id(active_page) == 2;"
+                  then:
+                    - lvgl.page.show: page_thermostat
+              - if:
+                  condition:
+                    lambda: "return id(active_page) == 3;"
+                  then:
+                    - lvgl.page.show: page_lights
+              - if:
+                  condition:
+                    lambda: "return id(active_page) == 4;"
+                  then:
+                    - lvgl.page.show: page_doors
+              - if:
+                  condition:
+                    lambda: "return id(active_page) == 0;"
+                  then:
+                    - lvgl.page.show: page_home
+              - lambda: |-
+                  // Restore tab highlight
+                  lv_obj_set_style_bg_color(id(tab_home), lv_color_hex(id(active_page) == 0 ? 0x333355 : 0x1A1A2E), 0);
+                  lv_obj_set_style_bg_color(id(tab_tv), lv_color_hex(id(active_page) == 1 ? 0x333355 : 0x1A1A2E), 0);
+                  lv_obj_set_style_bg_color(id(tab_thermo), lv_color_hex(id(active_page) == 2 ? 0x333355 : 0x1A1A2E), 0);
+                  lv_obj_set_style_bg_color(id(tab_lights), lv_color_hex(id(active_page) == 3 ? 0x333355 : 0x1A1A2E), 0);
+                  lv_obj_set_style_bg_color(id(tab_doors), lv_color_hex(id(active_page) == 4 ? 0x333355 : 0x1A1A2E), 0);
+            else:
+              - light.turn_on:
+                  id: display_backlight
+                  brightness: 100%
+                  transition_length: 0.25s
+####################################################################
+# SPI (ST7701S init)
+####################################################################
+spi:
+  - id: lcd_spi
+    clk_pin: GPIO48
+    mosi_pin: GPIO47
+####################################################################
+# DISPLAY
+####################################################################
+display:
+  - platform: st7701s
+    id: my_display
+    auto_clear_enabled: false
+    update_interval: never
+    spi_mode: MODE3
+    color_order: RGB
+    dimensions:
+      width: 480
+      height: 480
+    invert_colors: false
+    transform:
+      mirror_x: true
+      mirror_y: true
+    cs_pin: GPIO39
+    de_pin: GPIO18
+    hsync_pin: GPIO16
+    vsync_pin: GPIO17
+    pclk_pin: GPIO21
+    pclk_frequency: 12MHz
+    pclk_inverted: false
+    init_sequence:
+      - 1
+      - [0xFF, 0x77, 0x01, 0x00, 0x00, 0x10]
+      - [0xCD, 0x00]
+    data_pins:
+      red:
+        - 11
+        - 12
+        - 13
+        - 14
+        - 0
+      green:
+        - 8
+        - 20
+        - 3
+        - 46
+        - 9
+        - 10
+      blue:
+        - 4
+        - 5
+        - 6
+        - 7
+        - 15
+####################################################################
+# TIME
+####################################################################
+time:
+  - platform: homeassistant
+    id: ha_time
+####################################################################
+# INTERVAL - Update screensaver clock
+####################################################################
+interval:
+  - interval: 15s
+    then:
+      - lvgl.label.update:
+          id: ss_time_label
+          text: !lambda |-
+            auto now = id(ha_time).now();
+            if (!now.is_valid()) return std::string("--:--");
+            char buf[12];
+            int hour = now.hour % 12;
+            if (hour == 0) hour = 12;
+            snprintf(buf, sizeof(buf), "%d:%02d", hour, now.minute);
+            return std::string(buf);
+      - lvgl.label.update:
+          id: ss_ampm_label
+          text: !lambda |-
+            auto now = id(ha_time).now();
+            if (!now.is_valid()) return std::string("");
+            return std::string(now.hour < 12 ? "AM" : "PM");
+      - lvgl.label.update:
+          id: ss_date_label
+          text: !lambda |-
+            auto now = id(ha_time).now();
+            if (!now.is_valid()) return std::string("---");
+            const char* days[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
+            const char* months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+            char buf[32];
+            snprintf(buf, sizeof(buf), "%s, %s %d", days[now.day_of_week - 1], months[now.month - 1], now.day_of_month);
+            return std::string(buf);
+####################################################################
+# FONTS
+####################################################################
+font:
+  - file: "fonts/materialdesignicons-webfont.ttf"
+    id: mdi_48
+    size: 48
+    bpp: 4
+    glyphs: &mdi_glyphs
+      - "\U000F03E4"   # mdi-pause
+      - "\U000F040C"   # mdi-play
+      - "\U000F0425"   # mdi-power
+      - "\U000F075D"   # mdi-volume-plus
+      - "\U000F075E"   # mdi-volume-minus
+      - "\U000F075F"   # mdi-volume-mute
+      - "\U000F0FCE"   # mdi-movie-open
+      - "\U000F0335"   # mdi-lightbulb
+      - "\U000F050F"   # mdi-thermometer
+      - "\U000F1040"   # mdi-floor-lamp-dual
+      - "\U000F0143"   # mdi-chevron-up
+      - "\U000F0140"   # mdi-chevron-down
+      - "\U000F0130"   # mdi-circle
+      - "\U000F0B6C"   # mdi-car-electric
+      - "\U000F05F1"   # mdi-ev-station
+      - "\U000F12A1"   # mdi-battery-charging-high
+      - "\U000F12A3"   # mdi-battery-charging-low
+      - "\U000F12A2"   # mdi-battery-charging-medium
+      - "\U000F0079"   # mdi-battery
+      - "\U000F008E"   # mdi-battery-outline
+      - "\U000F10CD"   # mdi-battery-check
+      - "\U000F02DC"   # mdi-home
+      - "\U000F0379"   # mdi-monitor
+      - "\U000F0393"   # mdi-thermostat
+      - "\U000F1576"   # mdi-lamps
+      - "\U000F091C"   # mdi-wall-sconce
+      - "\U000F1054"   # mdi-outdoor-lamp
+      - "\U000F0769"   # mdi-ceiling-light
+      - "\U000F12BA"   # mdi-string-lights
+      - "\U000F081C"   # mdi-door
+      - "\U000F081B"   # mdi-door-open
+      - "\U000F0156"   # mdi-garage
+      - "\U000F0157"   # mdi-garage-open
+      # Weather condition icons
+      - "\U000F0594"   # mdi-weather-night
+      - "\U000F0590"   # mdi-weather-cloudy
+      - "\U000F0F2F"   # mdi-weather-cloudy-alert
+      - "\U000F0591"   # mdi-weather-fog
+      - "\U000F0592"   # mdi-weather-hail
+      - "\U000F0593"   # mdi-weather-lightning
+      - "\U000F067E"   # mdi-weather-lightning-rainy
+      - "\U000F0595"   # mdi-weather-partly-cloudy
+      - "\U000F0596"   # mdi-weather-pouring
+      - "\U000F0597"   # mdi-weather-rainy
+      - "\U000F0598"   # mdi-weather-snowy
+      - "\U000F067F"   # mdi-weather-snowy-rainy
+      - "\U000F0599"   # mdi-weather-sunny
+      - "\U000F059D"   # mdi-weather-windy
+      - "\U000F059E"   # mdi-weather-windy-variant
+  - file: "fonts/materialdesignicons-webfont.ttf"
+    id: mdi_64
+    size: 64
+    bpp: 4
+    glyphs: *mdi_glyphs
+  - file: "fonts/materialdesignicons-webfont.ttf"
+    id: mdi_36
+    size: 36
+    bpp: 4
+    glyphs: *mdi_glyphs
+  - file: "fonts/materialdesignicons-webfont.ttf"
+    id: mdi_24
+    size: 24
+    bpp: 4
+    glyphs: *mdi_glyphs
+  - file: "gfonts://Roboto"
+    id: roboto_14
+    size: 14
+    bpp: 4
+  - file: "gfonts://Roboto@700"
+    id: roboto_bold_20
+    size: 20
+    bpp: 4
+  - file: "gfonts://Montserrat@300"
+    id: montserrat_light_72
+    size: 72
+    bpp: 4
+    glyphs: "0123456789: APM"
+  - file: "gfonts://Montserrat@400"
+    id: montserrat_24
+    size: 24
+    bpp: 4
+####################################################################
+# SENSORS
+#
+# Replace entity_id values below with your own Home Assistant
+# entities. These are examples showing the pattern.
+####################################################################
+sensor:
+  - platform: wifi_signal
+    name: "WiFi Signal"
+    id: wifi_signal_db
+    update_interval: 60s
+    entity_category: diagnostic
+  - platform: uptime
+    name: "Uptime"
+    id: uptime_sensor
+    update_interval: 60s
+    entity_category: diagnostic
+  # Thermostat current temp
+  - platform: homeassistant
+    id: thermostat_current_temp
+    entity_id: climate.your_thermostat        # <-- Replace with your climate entity
+    attribute: current_temperature
+    on_value:
+      then:
+        - lvgl.label.update:
+            id: current_temp_label
+            text: !lambda |-
+              if (isnan(x)) return std::string("--°F");
+              char buf[16];
+              snprintf(buf, sizeof(buf), "%.0f°F", x);
+              return std::string(buf);
+  # Thermostat target temp
+  - platform: homeassistant
+    id: thermostat_target_temp
+    entity_id: climate.your_thermostat        # <-- Replace with your climate entity
+    attribute: temperature
+    on_value:
+      then:
+        - lvgl.label.update:
+            id: target_temp_label
+            text: !lambda |-
+              if (isnan(x)) return std::string("Set: --°F");
+              char buf[16];
+              snprintf(buf, sizeof(buf), "Set: %.0f°F", x);
+              return std::string(buf);
+  # Bedroom temperature
+  - platform: homeassistant
+    id: bedroom_temp
+    entity_id: sensor.bedroom_temperature     # <-- Replace with your sensor
+    on_value:
+      then:
+        - lvgl.label.update:
+            id: bedroom_temp_label
+            text: !lambda |-
+              if (isnan(x)) return std::string("--°");
+              char buf[8];
+              snprintf(buf, sizeof(buf), "%.0f°F", x);
+              return std::string(buf);
+  # Office temperature
+  - platform: homeassistant
+    id: office_temp
+    entity_id: sensor.office_temperature      # <-- Replace with your sensor
+    on_value:
+      then:
+        - lvgl.label.update:
+            id: office_temp_label
+            text: !lambda |-
+              if (isnan(x)) return std::string("--°");
+              char buf[8];
+              snprintf(buf, sizeof(buf), "%.0f°F", x);
+              return std::string(buf);
+  # Outside temperature
+  - platform: homeassistant
+    id: outside_temp
+    entity_id: sensor.outside_temperature     # <-- Replace with your weather sensor
+    on_value:
+      then:
+        - lvgl.label.update:
+            id: outside_temp_label
+            text: !lambda |-
+              if (isnan(x)) return std::string("--°");
+              char buf[8];
+              snprintf(buf, sizeof(buf), "%.0f°F", x);
+              return std::string(buf);
+        - lvgl.label.update:
+            id: ss_temp_label
+            text: !lambda |-
+              if (isnan(x)) return std::string("--°F");
+              char buf[8];
+              snprintf(buf, sizeof(buf), "%.0f°F", x);
+              return std::string(buf);
+  # Office CO2
+  - platform: homeassistant
+    id: office_co2
+    entity_id: sensor.office_carbon_dioxide   # <-- Replace with your CO2 sensor
+    on_value:
+      then:
+        - lvgl.label.update:
+            id: office_co2_label
+            text: !lambda |-
+              if (isnan(x)) return std::string("--");
+              char buf[12];
+              snprintf(buf, sizeof(buf), "%.0f ppm", x);
+              return std::string(buf);
+        - if:
+            condition:
+              lambda: "return x < 800;"
+            then:
+              - lvgl.label.update:
+                  id: office_co2_label
+                  text_color: 0x66CC66
+            else:
+              - if:
+                  condition:
+                    lambda: "return x < 1200;"
+                  then:
+                    - lvgl.label.update:
+                        id: office_co2_label
+                        text_color: 0xFFCC44
+                  else:
+                    - lvgl.label.update:
+                        id: office_co2_label
+                        text_color: 0xFFBF00
+  # Outside PM2.5 AQI
+  - platform: homeassistant
+    id: outside_aqi
+    entity_id: sensor.outside_pm2_5_aqi       # <-- Replace with your AQI sensor
+    on_value:
+      then:
+        - lvgl.label.update:
+            id: outside_aqi_label
+            text: !lambda |-
+              if (isnan(x)) return std::string("--");
+              char buf[8];
+              snprintf(buf, sizeof(buf), "%.0f", x);
+              return std::string(buf);
+        - if:
+            condition:
+              lambda: "return x <= 50;"
+            then:
+              - lvgl.label.update:
+                  id: outside_aqi_label
+                  text_color: 0x66CC66
+            else:
+              - if:
+                  condition:
+                    lambda: "return x <= 100;"
+                  then:
+                    - lvgl.label.update:
+                        id: outside_aqi_label
+                        text_color: 0xFFCC44
+                  else:
+                    - lvgl.label.update:
+                        id: outside_aqi_label
+                        text_color: 0xFFBF00
+  # EV 1 battery percentage
+  - platform: homeassistant
+    id: ev1_battery_pct
+    entity_id: sensor.your_ev1_battery_soc    # <-- Replace with your EV battery sensor
+    on_value:
+      then:
+        - lvgl.label.update:
+            id: ev1_pct_label
+            text: !lambda |-
+              char buf[8];
+              snprintf(buf, sizeof(buf), "%.0f%%", x);
+              return std::string(buf);
+        - lvgl.bar.update:
+            id: ev1_bar
+            value: !lambda "return (int)x;"
+        - if:
+            condition:
+              lambda: "return x >= 80;"
+            then:
+              - lvgl.widget.update:
+                  id: ev1_bar
+                  indicator:
+                    bg_color: 0x44CC44
+            else:
+              - if:
+                  condition:
+                    lambda: "return x >= 30;"
+                  then:
+                    - lvgl.widget.update:
+                        id: ev1_bar
+                        indicator:
+                          bg_color: 0x44AAFF
+                  else:
+                    - lvgl.widget.update:
+                        id: ev1_bar
+                        indicator:
+                          bg_color: 0xFF6633
+  # EV 2 battery percentage
+  - platform: homeassistant
+    id: ev2_battery_pct
+    entity_id: sensor.your_ev2_battery_soc    # <-- Replace with your EV battery sensor
+    on_value:
+      then:
+        - lvgl.label.update:
+            id: ev2_pct_label
+            text: !lambda |-
+              char buf[8];
+              snprintf(buf, sizeof(buf), "%.0f%%", x);
+              return std::string(buf);
+        - lvgl.bar.update:
+            id: ev2_bar
+            value: !lambda "return (int)x;"
+        - if:
+            condition:
+              lambda: "return x >= 80;"
+            then:
+              - lvgl.widget.update:
+                  id: ev2_bar
+                  indicator:
+                    bg_color: 0x44CC44
+            else:
+              - if:
+                  condition:
+                    lambda: "return x >= 30;"
+                  then:
+                    - lvgl.widget.update:
+                        id: ev2_bar
+                        indicator:
+                          bg_color: 0x44AAFF
+                  else:
+                    - lvgl.widget.update:
+                        id: ev2_bar
+                        indicator:
+                          bg_color: 0xFF6633
+text_sensor:
+  - platform: homeassistant
+    id: media_player_state
+    entity_id: media_player.your_media_player # <-- Replace with your media player
+    on_value:
+      then:
+        - lvgl.label.update:
+            id: atv_state_icon
+            text: !lambda |-
+              if (x == "playing") return std::string("\U000F03E4");
+              return std::string("\U000F040C");
+        - lvgl.label.update:
+            id: atv_status_text
+            text: !lambda |-
+              if (x == "playing") return std::string("Playing");
+              if (x == "paused") return std::string("Paused");
+              if (x == "idle") return std::string("Idle");
+              if (x == "standby") return std::string("Off");
+              return x;
+  # Light/switch state sensors - repeat this pattern for each light
+  - platform: homeassistant
+    id: light1_state
+    entity_id: switch.your_light_1            # <-- Replace with your switch/light
+    on_value:
+      then:
+        - if:
+            condition:
+              lambda: "return x == \"on\";"
+            then:
+              - lvgl.widget.update:
+                  id: btn_light1
+                  bg_color: 0xFF8C00
+            else:
+              - lvgl.widget.update:
+                  id: btn_light1
+                  bg_color: 0x2A2A3A
+  - platform: homeassistant
+    id: light2_state
+    entity_id: switch.your_light_2            # <-- Replace with your switch/light
+    on_value:
+      then:
+        - if:
+            condition:
+              lambda: "return x == \"on\";"
+            then:
+              - lvgl.widget.update:
+                  id: btn_light2
+                  bg_color: 0xFF8C00
+            else:
+              - lvgl.widget.update:
+                  id: btn_light2
+                  bg_color: 0x2A2A3A
+  - platform: homeassistant
+    id: light3_state
+    entity_id: light.your_light_3             # <-- Replace with your light
+    on_value:
+      then:
+        - if:
+            condition:
+              lambda: "return x == \"on\";"
+            then:
+              - lvgl.widget.update:
+                  id: btn_light3
+                  bg_color: 0xFF8C00
+            else:
+              - lvgl.widget.update:
+                  id: btn_light3
+                  bg_color: 0x2A2A3A
+  - platform: homeassistant
+    id: light4_state
+    entity_id: switch.your_light_4            # <-- Replace with your switch/light
+    on_value:
+      then:
+        - if:
+            condition:
+              lambda: "return x == \"on\";"
+            then:
+              - lvgl.widget.update:
+                  id: btn_light4
+                  bg_color: 0xFF8C00
+            else:
+              - lvgl.widget.update:
+                  id: btn_light4
+                  bg_color: 0x2A2A3A
+  - platform: homeassistant
+    id: light5_state
+    entity_id: switch.your_light_5            # <-- Replace with your switch/light
+    on_value:
+      then:
+        - if:
+            condition:
+              lambda: "return x == \"on\";"
+            then:
+              - lvgl.widget.update:
+                  id: btn_light5
+                  bg_color: 0xFF8C00
+            else:
+              - lvgl.widget.update:
+                  id: btn_light5
+                  bg_color: 0x2A2A3A
+  - platform: homeassistant
+    id: light6_state
+    entity_id: switch.your_light_6            # <-- Replace with your switch/light
+    on_value:
+      then:
+        - if:
+            condition:
+              lambda: "return x == \"on\";"
+            then:
+              - lvgl.widget.update:
+                  id: btn_light6
+                  bg_color: 0xFF8C00
+            else:
+              - lvgl.widget.update:
+                  id: btn_light6
+                  bg_color: 0x2A2A3A
+  # Weather condition
+  - platform: homeassistant
+    id: weather_condition
+    entity_id: weather.home                   # <-- Replace with your weather entity
+    on_value:
+      then:
+        - lvgl.label.update:
+            id: ss_weather_icon
+            text: !lambda |-
+              if (x == "clear-night") return std::string("\U000F0594");
+              if (x == "cloudy") return std::string("\U000F0590");
+              if (x == "fog") return std::string("\U000F0591");
+              if (x == "hail") return std::string("\U000F0592");
+              if (x == "lightning") return std::string("\U000F0593");
+              if (x == "lightning-rainy") return std::string("\U000F067E");
+              if (x == "partlycloudy") return std::string("\U000F0595");
+              if (x == "pouring") return std::string("\U000F0596");
+              if (x == "rainy") return std::string("\U000F0597");
+              if (x == "snowy") return std::string("\U000F0598");
+              if (x == "snowy-rainy") return std::string("\U000F067F");
+              if (x == "sunny") return std::string("\U000F0599");
+              if (x == "windy") return std::string("\U000F059D");
+              if (x == "windy-variant") return std::string("\U000F059E");
+              if (x == "exceptional") return std::string("\U000F0F2F");
+              return std::string("\U000F0590");
+        - lvgl.label.update:
+            id: ss_weather_text
+            text: !lambda |-
+              if (x == "clear-night") return std::string("Clear");
+              if (x == "cloudy") return std::string("Cloudy");
+              if (x == "fog") return std::string("Fog");
+              if (x == "hail") return std::string("Hail");
+              if (x == "lightning") return std::string("Lightning");
+              if (x == "lightning-rainy") return std::string("Storms");
+              if (x == "partlycloudy") return std::string("Partly Cloudy");
+              if (x == "pouring") return std::string("Pouring");
+              if (x == "rainy") return std::string("Rainy");
+              if (x == "snowy") return std::string("Snowy");
+              if (x == "snowy-rainy") return std::string("Sleet");
+              if (x == "sunny") return std::string("Sunny");
+              if (x == "windy") return std::string("Windy");
+              if (x == "windy-variant") return std::string("Windy");
+              if (x == "exceptional") return std::string("Exceptional");
+              return x;
+  - platform: homeassistant
+    id: thermostat_hvac_action
+    entity_id: climate.your_thermostat        # <-- Replace with your climate entity
+    attribute: hvac_action
+    on_value:
+      then:
+        - lvgl.label.update:
+            id: hvac_action_label
+            text: !lambda |-
+              if (x == "heating") return std::string("Heating");
+              if (x == "cooling") return std::string("Cooling");
+              if (x == "idle") return std::string("Idle");
+              if (x == "off") return std::string("Off");
+              return x;
+  # EV 1 charging status
+  - platform: homeassistant
+    id: ev1_charge_status
+    entity_id: sensor.your_ev1_charging_status  # <-- Replace with your EV charging sensor
+    on_value:
+      then:
+        - lvgl.label.update:
+            id: ev1_status_label
+            text: !lambda |-
+              if (x == "IN_PROGRESS") return std::string("Charging");
+              if (x == "COMPLETED") return std::string("Complete");
+              if (x == "NOT_READY") return std::string("Not Charging");
+              return x;
+        - lvgl.label.update:
+            id: ev1_charge_icon
+            text: !lambda |-
+              if (x == "IN_PROGRESS") return std::string("\U000F12A1");
+              if (x == "COMPLETED") return std::string("\U000F10CD");
+              return std::string("\U000F0079");
+        - if:
+            condition:
+              lambda: "return x == \"IN_PROGRESS\";"
+            then:
+              - lvgl.label.update:
+                  id: ev1_status_label
+                  text_color: 0x44FF44
+            else:
+              - if:
+                  condition:
+                    lambda: "return x == \"COMPLETED\";"
+                  then:
+                    - lvgl.label.update:
+                        id: ev1_status_label
+                        text_color: 0x44BBFF
+                  else:
+                    - lvgl.label.update:
+                        id: ev1_status_label
+                        text_color: 0x888888
+  # EV 2 charging status
+  - platform: homeassistant
+    id: ev2_charge_status
+    entity_id: binary_sensor.your_ev2_charging  # <-- Replace with your EV charging sensor
+    on_value:
+      then:
+        - lvgl.label.update:
+            id: ev2_status_label
+            text: !lambda |-
+              if (x == "on") return std::string("Charging");
+              return std::string("Not Charging");
+        - lvgl.label.update:
+            id: ev2_charge_icon
+            text: !lambda |-
+              if (x == "on") return std::string("\U000F12A1");
+              return std::string("\U000F0079");
+        - if:
+            condition:
+              lambda: "return x == \"on\";"
+            then:
+              - lvgl.label.update:
+                  id: ev2_status_label
+                  text_color: 0x44FF44
+            else:
+              - lvgl.label.update:
+                  id: ev2_status_label
+                  text_color: 0x888888
+  - platform: wifi_info
+    ip_address:
+      name: "IP Address"
+      id: wifi_ip
+  # Door sensors - repeat this pattern for each door
+  - platform: homeassistant
+    id: front_door_state
+    entity_id: binary_sensor.front_door       # <-- Replace with your door sensor
+    on_value:
+      then:
+        - if:
+            condition:
+              lambda: "return x == \"on\";"
+            then:
+              - lvgl.label.update:
+                  id: front_door_icon
+                  text: "\U000F081C"
+                  text_color: 0xFFBF00
+              - lvgl.label.update:
+                  id: front_door_status
+                  text: "Open"
+                  text_color: 0xFFBF00
+              - lvgl.widget.update:
+                  id: front_door_card
+                  bg_color: 0x3A3220
+            else:
+              - lvgl.label.update:
+                  id: front_door_icon
+                  text: "\U000F081B"
+                  text_color: 0x4488CC
+              - lvgl.label.update:
+                  id: front_door_status
+                  text: "Closed"
+                  text_color: 0x4488CC
+              - lvgl.widget.update:
+                  id: front_door_card
+                  bg_color: 0x1E2A3A
+  - platform: homeassistant
+    id: door2_state
+    entity_id: binary_sensor.your_door_2      # <-- Replace with your door sensor
+    on_value:
+      then:
+        - if:
+            condition:
+              lambda: "return x == \"on\";"
+            then:
+              - lvgl.label.update:
+                  id: door2_icon
+                  text: "\U000F081C"
+                  text_color: 0xFFBF00
+              - lvgl.label.update:
+                  id: door2_status
+                  text: "Open"
+                  text_color: 0xFFBF00
+              - lvgl.widget.update:
+                  id: door2_card
+                  bg_color: 0x3A3220
+            else:
+              - lvgl.label.update:
+                  id: door2_icon
+                  text: "\U000F081B"
+                  text_color: 0x4488CC
+              - lvgl.label.update:
+                  id: door2_status
+                  text: "Closed"
+                  text_color: 0x4488CC
+              - lvgl.widget.update:
+                  id: door2_card
+                  bg_color: 0x1E2A3A
+  - platform: homeassistant
+    id: door3_state
+    entity_id: binary_sensor.your_door_3      # <-- Replace with your door sensor
+    on_value:
+      then:
+        - if:
+            condition:
+              lambda: "return x == \"on\";"
+            then:
+              - lvgl.label.update:
+                  id: door3_icon
+                  text: "\U000F081C"
+                  text_color: 0xFFBF00
+              - lvgl.label.update:
+                  id: door3_status
+                  text: "Open"
+                  text_color: 0xFFBF00
+              - lvgl.widget.update:
+                  id: door3_card
+                  bg_color: 0x3A3220
+            else:
+              - lvgl.label.update:
+                  id: door3_icon
+                  text: "\U000F081B"
+                  text_color: 0x4488CC
+              - lvgl.label.update:
+                  id: door3_status
+                  text: "Closed"
+                  text_color: 0x4488CC
+              - lvgl.widget.update:
+                  id: door3_card
+                  bg_color: 0x1E2A3A
+  - platform: homeassistant
+    id: door4_state
+    entity_id: binary_sensor.your_door_4      # <-- Replace with your door sensor
+    on_value:
+      then:
+        - if:
+            condition:
+              lambda: "return x == \"on\";"
+            then:
+              - lvgl.label.update:
+                  id: door4_icon
+                  text: "\U000F081C"
+                  text_color: 0xFFBF00
+              - lvgl.label.update:
+                  id: door4_status
+                  text: "Open"
+                  text_color: 0xFFBF00
+              - lvgl.widget.update:
+                  id: door4_card
+                  bg_color: 0x3A3220
+            else:
+              - lvgl.label.update:
+                  id: door4_icon
+                  text: "\U000F081B"
+                  text_color: 0x4488CC
+              - lvgl.label.update:
+                  id: door4_status
+                  text: "Closed"
+                  text_color: 0x4488CC
+              - lvgl.widget.update:
+                  id: door4_card
+                  bg_color: 0x1E2A3A
+  - platform: homeassistant
+    id: door5_state
+    entity_id: binary_sensor.your_door_5      # <-- Replace with your door sensor
+    on_value:
+      then:
+        - if:
+            condition:
+              lambda: "return x == \"on\";"
+            then:
+              - lvgl.label.update:
+                  id: door5_icon
+                  text: "\U000F081C"
+                  text_color: 0xFFBF00
+              - lvgl.label.update:
+                  id: door5_status
+                  text: "Open"
+                  text_color: 0xFFBF00
+              - lvgl.widget.update:
+                  id: door5_card
+                  bg_color: 0x3A3220
+            else:
+              - lvgl.label.update:
+                  id: door5_icon
+                  text: "\U000F081B"
+                  text_color: 0x4488CC
+              - lvgl.label.update:
+                  id: door5_status
+                  text: "Closed"
+                  text_color: 0x4488CC
+              - lvgl.widget.update:
+                  id: door5_card
+                  bg_color: 0x1E2A3A
+  # Door "time since" template sensors
+  - platform: homeassistant
+    id: front_door_last_changed
+    entity_id: sensor.front_door_last_changed # <-- Create template sensors in HA for these
+    on_value:
+      then:
+        - lvgl.label.update:
+            id: front_door_time_label
+            text: !lambda "return x;"
+  - platform: homeassistant
+    id: door2_last_changed
+    entity_id: sensor.door2_last_changed
+    on_value:
+      then:
+        - lvgl.label.update:
+            id: door2_time_label
+            text: !lambda "return x;"
+  - platform: homeassistant
+    id: door3_last_changed
+    entity_id: sensor.door3_last_changed
+    on_value:
+      then:
+        - lvgl.label.update:
+            id: door3_time_label
+            text: !lambda "return x;"
+  - platform: homeassistant
+    id: door4_last_changed
+    entity_id: sensor.door4_last_changed
+    on_value:
+      then:
+        - lvgl.label.update:
+            id: door4_time_label
+            text: !lambda "return x;"
+  - platform: homeassistant
+    id: door5_last_changed
+    entity_id: sensor.door5_last_changed
+    on_value:
+      then:
+        - lvgl.label.update:
+            id: door5_time_label
+            text: !lambda "return x;"
+binary_sensor:
+  - platform: status
+    name: "Status"
+####################################################################
+# LVGL
+####################################################################
+lvgl:
+  displays:
+    - my_display
+  touchscreens:
+    - my_touchscreen
+  on_idle:
+    - timeout: 60s
+      then:
+        - globals.set:
+            id: screensaver_active
+            value: "true"
+        - lvgl.page.show: page_screensaver
+        - lvgl.widget.update:
+            id: tab_bar
+            hidden: true
+        - light.turn_on:
+            id: display_backlight
+            brightness: 40%
+            transition_length: 1s
+    - timeout: 1200s
+      then:
+        - light.turn_off:
+            id: display_backlight
+            transition_length: 2s
+  page_wrap: false
+##############################################################
+# TOP LAYER - Tab bar (always visible on top of all pages)
+# 480px wide, 60px tall bar at the bottom
+##############################################################
+  top_layer:
+    widgets:
+      - obj:
+          id: tab_bar
+          align: BOTTOM_MID
+          width: 480
+          height: 60
+          y: 0
+          bg_color: 0x1A1A2E
+          border_width: 0
+          radius: 0
+          pad_all: 0
+          layout:
+            type: FLEX
+            flex_flow: ROW
+            flex_align_main: SPACE_EVENLY
+            flex_align_cross: CENTER
+          widgets:
+            # Tab 1: Home/EV
+            - button:
+                id: tab_home
+                width: 88
+                height: 56
+                bg_color: 0x333355
+                border_width: 0
+                radius: 12
+                on_click:
+                  then:
+                    - lvgl.page.show: page_home
+                    - globals.set:
+                        id: active_page
+                        value: "0"
+                    - lvgl.widget.update:
+                        id: tab_home
+                        bg_color: 0x333355
+                    - lvgl.widget.update:
+                        id: tab_tv
+                        bg_color: 0x1A1A2E
+                    - lvgl.widget.update:
+                        id: tab_thermo
+                        bg_color: 0x1A1A2E
+                    - lvgl.widget.update:
+                        id: tab_lights
+                        bg_color: 0x1A1A2E
+                    - lvgl.widget.update:
+                        id: tab_doors
+                        bg_color: 0x1A1A2E
+                widgets:
+                  - label:
+                      align: CENTER
+                      y: -8
+                      text: "\U000F0B6C"
+                      text_font: mdi_24
+                      text_color: 0x44FF88
+                  - label:
+                      align: CENTER
+                      y: 14
+                      text: "EVs"
+                      text_font: roboto_14
+                      text_color: 0xCCCCCC
+            # Tab 2: TV
+            - button:
+                id: tab_tv
+                width: 88
+                height: 56
+                bg_color: 0x1A1A2E
+                border_width: 0
+                radius: 12
+                on_click:
+                  then:
+                    - lvgl.page.show: page_tv
+                    - globals.set:
+                        id: active_page
+                        value: "1"
+                    - lvgl.widget.update:
+                        id: tab_home
+                        bg_color: 0x1A1A2E
+                    - lvgl.widget.update:
+                        id: tab_tv
+                        bg_color: 0x333355
+                    - lvgl.widget.update:
+                        id: tab_thermo
+                        bg_color: 0x1A1A2E
+                    - lvgl.widget.update:
+                        id: tab_lights
+                        bg_color: 0x1A1A2E
+                    - lvgl.widget.update:
+                        id: tab_doors
+                        bg_color: 0x1A1A2E
+                widgets:
+                  - label:
+                      align: CENTER
+                      y: -8
+                      text: "\U000F0379"
+                      text_font: mdi_24
+                      text_color: 0x44BBFF
+                  - label:
+                      align: CENTER
+                      y: 14
+                      text: "TV"
+                      text_font: roboto_14
+                      text_color: 0xCCCCCC
+            # Tab 3: Thermostat
+            - button:
+                id: tab_thermo
+                width: 88
+                height: 56
+                bg_color: 0x1A1A2E
+                border_width: 0
+                radius: 12
+                on_click:
+                  then:
+                    - lvgl.page.show: page_thermostat
+                    - globals.set:
+                        id: active_page
+                        value: "2"
+                    - lvgl.widget.update:
+                        id: tab_home
+                        bg_color: 0x1A1A2E
+                    - lvgl.widget.update:
+                        id: tab_tv
+                        bg_color: 0x1A1A2E
+                    - lvgl.widget.update:
+                        id: tab_thermo
+                        bg_color: 0x333355
+                    - lvgl.widget.update:
+                        id: tab_lights
+                        bg_color: 0x1A1A2E
+                    - lvgl.widget.update:
+                        id: tab_doors
+                        bg_color: 0x1A1A2E
+                widgets:
+                  - label:
+                      align: CENTER
+                      y: -8
+                      text: "\U000F0393"
+                      text_font: mdi_24
+                      text_color: 0xFF8855
+                  - label:
+                      align: CENTER
+                      y: 14
+                      text: "Climate"
+                      text_font: roboto_14
+                      text_color: 0xCCCCCC
+            # Tab 4: Lights
+            - button:
+                id: tab_lights
+                width: 88
+                height: 56
+                bg_color: 0x1A1A2E
+                border_width: 0
+                radius: 12
+                on_click:
+                  then:
+                    - lvgl.page.show: page_lights
+                    - globals.set:
+                        id: active_page
+                        value: "3"
+                    - lvgl.widget.update:
+                        id: tab_home
+                        bg_color: 0x1A1A2E
+                    - lvgl.widget.update:
+                        id: tab_tv
+                        bg_color: 0x1A1A2E
+                    - lvgl.widget.update:
+                        id: tab_thermo
+                        bg_color: 0x1A1A2E
+                    - lvgl.widget.update:
+                        id: tab_lights
+                        bg_color: 0x333355
+                    - lvgl.widget.update:
+                        id: tab_doors
+                        bg_color: 0x1A1A2E
+                widgets:
+                  - label:
+                      align: CENTER
+                      y: -8
+                      text: "\U000F1576"
+                      text_font: mdi_24
+                      text_color: 0xFFDD44
+                  - label:
+                      align: CENTER
+                      y: 14
+                      text: "Lights"
+                      text_font: roboto_14
+                      text_color: 0xCCCCCC
+            # Tab 5: Doors
+            - button:
+                id: tab_doors
+                width: 88
+                height: 56
+                bg_color: 0x1A1A2E
+                border_width: 0
+                radius: 12
+                on_click:
+                  then:
+                    - lvgl.page.show: page_doors
+                    - globals.set:
+                        id: active_page
+                        value: "4"
+                    - lvgl.widget.update:
+                        id: tab_home
+                        bg_color: 0x1A1A2E
+                    - lvgl.widget.update:
+                        id: tab_tv
+                        bg_color: 0x1A1A2E
+                    - lvgl.widget.update:
+                        id: tab_thermo
+                        bg_color: 0x1A1A2E
+                    - lvgl.widget.update:
+                        id: tab_lights
+                        bg_color: 0x1A1A2E
+                    - lvgl.widget.update:
+                        id: tab_doors
+                        bg_color: 0x333355
+                widgets:
+                  - label:
+                      align: CENTER
+                      y: -8
+                      text: "\U000F081B"
+                      text_font: mdi_24
+                      text_color: 0x4488CC
+                  - label:
+                      align: CENTER
+                      y: 14
+                      text: "Doors"
+                      text_font: roboto_14
+                      text_color: 0xCCCCCC
+##############################################################
+# PAGES
+# Note: bottom 60px is covered by tab bar
+# Usable area: 480 x 420
+##############################################################
+  pages:
+########################################################
+# PAGE 1 - HOME / EV CHARGING
+########################################################
+    - id: page_home
+      bg_color: 0x111111
+      bg_opa: COVER
+      scrollbar_mode: "OFF"
+      widgets:
+        - label:
+            align: TOP_MID
+            y: 8
+            text: "EVs"
+            text_font: montserrat_22
+            text_color: 0xFFFFFF
+        # ---- EV 1 CARD ----
+        - obj:
+            x: 12
+            y: 45
+            width: 456
+            height: 175
+            bg_color: 0x1A1A2E
+            border_width: 0
+            radius: 20
+            scrollbar_mode: "OFF"
+            widgets:
+              - label:
+                  x: 20
+                  y: 15
+                  text: "\U000F0B6C"
+                  text_font: mdi_48
+                  text_color: 0x4488FF
+              - label:
+                  x: 80
+                  y: 12
+                  text: "EV 1"                # <-- Replace with your car name
+                  text_font: roboto_bold_20
+                  text_color: 0xFFFFFF
+              - label:
+                  id: ev1_charge_icon
+                  x: 80
+                  y: 38
+                  text: "\U000F0079"
+                  text_font: mdi_24
+                  text_color: 0x888888
+              - label:
+                  id: ev1_status_label
+                  x: 110
+                  y: 40
+                  text: "..."
+                  text_font: roboto_14
+                  text_color: 0x888888
+              - label:
+                  id: ev1_pct_label
+                  align: TOP_RIGHT
+                  x: -20
+                  y: 12
+                  text: "--%"
+                  text_font: montserrat_48
+                  text_color: 0xFFFFFF
+              - bar:
+                  id: ev1_bar
+                  x: 20
+                  y: 80
+                  width: 416
+                  height: 30
+                  min_value: 0
+                  max_value: 100
+                  value: 0
+                  bg_color: 0x333344
+                  radius: 15
+                  indicator:
+                    bg_color: 0x44AAFF
+                    radius: 15
+              - label:
+                  align: BOTTOM_MID
+                  y: -12
+                  text: ""
+                  text_font: roboto_14
+                  text_color: 0x666666
+        # ---- EV 2 CARD ----
+        - obj:
+            x: 12
+            y: 230
+            width: 456
+            height: 175
+            bg_color: 0x1A1A2E
+            border_width: 0
+            radius: 20
+            scrollbar_mode: "OFF"
+            widgets:
+              - label:
+                  x: 20
+                  y: 15
+                  text: "\U000F0B6C"
+                  text_font: mdi_48
+                  text_color: 0xFF6633
+              - label:
+                  x: 80
+                  y: 12
+                  text: "EV 2"                # <-- Replace with your car name
+                  text_font: roboto_bold_20
+                  text_color: 0xFFFFFF
+              - label:
+                  id: ev2_charge_icon
+                  x: 80
+                  y: 38
+                  text: "\U000F0079"
+                  text_font: mdi_24
+                  text_color: 0x888888
+              - label:
+                  id: ev2_status_label
+                  x: 110
+                  y: 40
+                  text: "..."
+                  text_font: roboto_14
+                  text_color: 0x888888
+              - label:
+                  id: ev2_pct_label
+                  align: TOP_RIGHT
+                  x: -20
+                  y: 12
+                  text: "--%"
+                  text_font: montserrat_48
+                  text_color: 0xFFFFFF
+              - bar:
+                  id: ev2_bar
+                  x: 20
+                  y: 80
+                  width: 416
+                  height: 30
+                  min_value: 0
+                  max_value: 100
+                  value: 0
+                  bg_color: 0x333344
+                  radius: 15
+                  indicator:
+                    bg_color: 0x44AAFF
+                    radius: 15
+              - label:
+                  align: BOTTOM_MID
+                  y: -12
+                  text: ""
+                  text_font: roboto_14
+                  text_color: 0x666666
+########################################################
+# PAGE 2 - TV CONTROL
+########################################################
+    - id: page_tv
+      bg_color: 0x111111
+      bg_opa: COVER
+      scrollbar_mode: "OFF"
+      widgets:
+        - label:
+            align: TOP_MID
+            y: 8
+            text: "TV Control"
+            text_font: montserrat_22
+            text_color: 0xFFFFFF
+        - label:
+            id: atv_status_text
+            align: TOP_MID
+            y: 38
+            text: "..."
+            text_font: montserrat_14
+            text_color: 0x888888
+        # Row 1: Power | Play/Pause | Scene
+        - button:
+            x: 12
+            y: 58
+            width: 150
+            height: 155
+            bg_color: 0x2A3A2A
+            border_width: 0
+            radius: 20
+            on_click:
+              then:
+                - homeassistant.action:
+                    action: media_player.toggle
+                    data:
+                      entity_id: media_player.your_media_player  # <-- Replace
+            widgets:
+              - label:
+                  align: CENTER
+                  y: -10
+                  text: "\U000F0425"
+                  text_font: mdi_48
+                  text_color: 0x66DD66
+              - label:
+                  align: BOTTOM_MID
+                  y: -10
+                  text: "Power"
+                  text_font: roboto_14
+                  text_color: 0xAAAAAA
+        - button:
+            x: 166
+            y: 58
+            width: 150
+            height: 155
+            bg_color: 0x2A2A4A
+            border_width: 0
+            radius: 20
+            on_click:
+              then:
+                - homeassistant.action:
+                    action: media_player.media_play_pause
+                    data:
+                      entity_id: media_player.your_media_player  # <-- Replace
+            widgets:
+              - label:
+                  id: atv_state_icon
+                  align: CENTER
+                  y: -10
+                  text: "\U000F040C"
+                  text_font: mdi_48
+                  text_color: 0xFFFFFF
+              - label:
+                  align: BOTTOM_MID
+                  y: -10
+                  text: "Play/Pause"
+                  text_font: roboto_14
+                  text_color: 0xAAAAAA
+        - button:
+            x: 320
+            y: 58
+            width: 150
+            height: 155
+            bg_color: 0x3D1F5D
+            border_width: 0
+            radius: 20
+            on_click:
+              then:
+                - homeassistant.action:
+                    action: scene.turn_on
+                    data:
+                      entity_id: scene.movie_mode              # <-- Replace with your scene
+            widgets:
+              - label:
+                  align: CENTER
+                  y: -10
+                  text: "\U000F0FCE"
+                  text_font: mdi_48
+                  text_color: 0xDDA0FF
+              - label:
+                  align: BOTTOM_MID
+                  y: -10
+                  text: "Movie"
+                  text_font: roboto_14
+                  text_color: 0xCCAAEE
+        # Row 2: Vol Down | Mute | Vol Up
+        - button:
+            x: 12
+            y: 220
+            width: 150
+            height: 155
+            bg_color: 0x2A2A3A
+            border_width: 0
+            radius: 20
+            on_click:
+              then:
+                - homeassistant.action:
+                    action: media_player.volume_down
+                    data:
+                      entity_id: media_player.your_tv          # <-- Replace with your TV
+            widgets:
+              - label:
+                  align: CENTER
+                  y: -10
+                  text: "\U000F075E"
+                  text_font: mdi_48
+                  text_color: 0x4488FF
+              - label:
+                  align: BOTTOM_MID
+                  y: -10
+                  text: "Vol Down"
+                  text_font: roboto_14
+                  text_color: 0xAAAAAA
+        - button:
+            x: 166
+            y: 220
+            width: 150
+            height: 155
+            bg_color: 0x3A2A2A
+            border_width: 0
+            radius: 20
+            on_click:
+              then:
+                - homeassistant.action:
+                    action: media_player.volume_mute
+                    data:
+                      entity_id: media_player.your_tv          # <-- Replace with your TV
+                      is_volume_muted: "true"
+            widgets:
+              - label:
+                  align: CENTER
+                  y: -10
+                  text: "\U000F075F"
+                  text_font: mdi_48
+                  text_color: 0xFF6666
+              - label:
+                  align: BOTTOM_MID
+                  y: -10
+                  text: "Mute"
+                  text_font: roboto_14
+                  text_color: 0xAAAAAA
+        - button:
+            x: 320
+            y: 220
+            width: 150
+            height: 155
+            bg_color: 0x2A2A3A
+            border_width: 0
+            radius: 20
+            on_click:
+              then:
+                - homeassistant.action:
+                    action: media_player.volume_up
+                    data:
+                      entity_id: media_player.your_tv          # <-- Replace with your TV
+            widgets:
+              - label:
+                  align: CENTER
+                  y: -10
+                  text: "\U000F075D"
+                  text_font: mdi_48
+                  text_color: 0x44BBFF
+              - label:
+                  align: BOTTOM_MID
+                  y: -10
+                  text: "Vol Up"
+                  text_font: roboto_14
+                  text_color: 0xAAAAAA
+########################################################
+# PAGE 3 - THERMOSTAT
+########################################################
+    - id: page_thermostat
+      bg_color: 0x111111
+      bg_opa: COVER
+      scrollbar_mode: "OFF"
+      widgets:
+        - label:
+            align: TOP_MID
+            y: 8
+            text: "Thermostat"
+            text_font: montserrat_22
+            text_color: 0xFFFFFF
+        - label:
+            id: hvac_action_label
+            align: TOP_MID
+            y: 38
+            text: "..."
+            text_font: montserrat_14
+            text_color: 0x888888
+        # Main temp card
+        - obj:
+            align: TOP_MID
+            y: 58
+            width: 456
+            height: 130
+            bg_color: 0x1A1A2E
+            border_width: 0
+            radius: 25
+            scrollbar_mode: "OFF"
+            pad_all: 0
+            widgets:
+              - label:
+                  id: current_temp_label
+                  x: 30
+                  y: 18
+                  text: "--°F"
+                  text_font: montserrat_48
+                  text_color: 0xFFFFFF
+              - label:
+                  id: target_temp_label
+                  x: 30
+                  y: 78
+                  text: "Set: --°F"
+                  text_font: montserrat_18
+                  text_color: 0xFF8855
+              - button:
+                  x: 300
+                  y: 30
+                  width: 70
+                  height: 70
+                  bg_color: 0x1A2A3A
+                  border_width: 0
+                  radius: 35
+                  on_click:
+                    then:
+                      - homeassistant.action:
+                          action: climate.set_temperature
+                          data:
+                            entity_id: climate.your_thermostat   # <-- Replace
+                            temperature: !lambda "return id(thermostat_target_temp).state - 1;"
+                  widgets:
+                    - label:
+                        align: CENTER
+                        text: "\U000F0140"
+                        text_font: mdi_36
+                        text_color: 0x5599FF
+              - button:
+                  x: 378
+                  y: 30
+                  width: 70
+                  height: 70
+                  bg_color: 0x3A2A1A
+                  border_width: 0
+                  radius: 35
+                  on_click:
+                    then:
+                      - homeassistant.action:
+                          action: climate.set_temperature
+                          data:
+                            entity_id: climate.your_thermostat   # <-- Replace
+                            temperature: !lambda "return id(thermostat_target_temp).state + 1;"
+                  widgets:
+                    - label:
+                        align: CENTER
+                        text: "\U000F0143"
+                        text_font: mdi_36
+                        text_color: 0xFF8855
+        # HVAC mode buttons
+        - obj:
+            align: TOP_MID
+            y: 198
+            width: 456
+            height: 62
+            bg_color: 0x1A1A2E
+            border_width: 0
+            radius: 20
+            scrollbar_mode: "OFF"
+            pad_all: 5
+            layout:
+              type: FLEX
+              flex_flow: ROW
+              flex_align_main: SPACE_EVENLY
+              flex_align_cross: CENTER
+            widgets:
+              - button:
+                  width: 100
+                  height: 48
+                  bg_color: 0x663322
+                  border_width: 0
+                  radius: 15
+                  on_click:
+                    then:
+                      - homeassistant.action:
+                          action: climate.set_hvac_mode
+                          data:
+                            entity_id: climate.your_thermostat   # <-- Replace
+                            hvac_mode: heat
+                  widgets:
+                    - label:
+                        align: CENTER
+                        text: "Heat"
+                        text_font: montserrat_16
+                        text_color: 0xFF8855
+              - button:
+                  width: 100
+                  height: 48
+                  bg_color: 0x223366
+                  border_width: 0
+                  radius: 15
+                  on_click:
+                    then:
+                      - homeassistant.action:
+                          action: climate.set_hvac_mode
+                          data:
+                            entity_id: climate.your_thermostat   # <-- Replace
+                            hvac_mode: cool
+                  widgets:
+                    - label:
+                        align: CENTER
+                        text: "Cool"
+                        text_font: montserrat_16
+                        text_color: 0x5599FF
+              - button:
+                  width: 100
+                  height: 48
+                  bg_color: 0x335533
+                  border_width: 0
+                  radius: 15
+                  on_click:
+                    then:
+                      - homeassistant.action:
+                          action: climate.set_hvac_mode
+                          data:
+                            entity_id: climate.your_thermostat   # <-- Replace
+                            hvac_mode: heat_cool
+                  widgets:
+                    - label:
+                        align: CENTER
+                        text: "Auto"
+                        text_font: montserrat_16
+                        text_color: 0x66CC66
+              - button:
+                  width: 100
+                  height: 48
+                  bg_color: 0x333333
+                  border_width: 0
+                  radius: 15
+                  on_click:
+                    then:
+                      - homeassistant.action:
+                          action: climate.set_hvac_mode
+                          data:
+                            entity_id: climate.your_thermostat   # <-- Replace
+                            hvac_mode: "off"
+                  widgets:
+                    - label:
+                        align: CENTER
+                        text: "Off"
+                        text_font: montserrat_16
+                        text_color: 0x999999
+        # Room temps & air quality
+        - obj:
+            align: TOP_MID
+            y: 270
+            width: 456
+            height: 140
+            bg_color: 0x1A1A2E
+            border_width: 0
+            radius: 20
+            scrollbar_mode: "OFF"
+            pad_all: 0
+            widgets:
+              # Row 1: Room temps
+              - label:
+                  id: bedroom_temp_label
+                  x: 0
+                  y: 12
+                  width: 152
+                  text: "--°"
+                  text_font: montserrat_18
+                  text_color: 0xFFFFFF
+                  text_align: CENTER
+              - label:
+                  x: 0
+                  y: 36
+                  width: 152
+                  text: "Room 1"               # <-- Replace with your room name
+                  text_font: roboto_14
+                  text_color: 0x777777
+                  text_align: CENTER
+              - label:
+                  id: office_temp_label
+                  x: 152
+                  y: 12
+                  width: 152
+                  text: "--°"
+                  text_font: montserrat_18
+                  text_color: 0xFFFFFF
+                  text_align: CENTER
+              - label:
+                  x: 152
+                  y: 36
+                  width: 152
+                  text: "Room 2"               # <-- Replace with your room name
+                  text_font: roboto_14
+                  text_color: 0x777777
+                  text_align: CENTER
+              - label:
+                  id: outside_temp_label
+                  x: 304
+                  y: 12
+                  width: 152
+                  text: "--°"
+                  text_font: montserrat_18
+                  text_color: 0xFFFFFF
+                  text_align: CENTER
+              - label:
+                  x: 304
+                  y: 36
+                  width: 152
+                  text: "Outside"
+                  text_font: roboto_14
+                  text_color: 0x777777
+                  text_align: CENTER
+              # Row 2: CO2 & AQI
+              - label:
+                  id: office_co2_label
+                  x: 0
+                  y: 72
+                  width: 228
+                  text: "-- ppm"
+                  text_font: montserrat_18
+                  text_color: 0x66CC66
+                  text_align: CENTER
+              - label:
+                  x: 0
+                  y: 96
+                  width: 228
+                  text: "CO₂"
+                  text_font: roboto_14
+                  text_color: 0x777777
+                  text_align: CENTER
+              - label:
+                  id: outside_aqi_label
+                  x: 228
+                  y: 72
+                  width: 228
+                  text: "--"
+                  text_font: montserrat_18
+                  text_color: 0x66CC66
+                  text_align: CENTER
+              - label:
+                  x: 228
+                  y: 96
+                  width: 228
+                  text: "PM2.5 AQI"
+                  text_font: roboto_14
+                  text_color: 0x777777
+                  text_align: CENTER
+########################################################
+# PAGE 4 - LIGHTS & SWITCHES
+########################################################
+    - id: page_lights
+      bg_color: 0x111111
+      bg_opa: COVER
+      scrollbar_mode: "OFF"
+      widgets:
+        - label:
+            align: TOP_MID
+            y: 8
+            text: "Lights"
+            text_font: montserrat_22
+            text_color: 0xFFFFFF
+        # Row 1
+        - button:
+            id: btn_light1
+            x: 12
+            y: 45
+            width: 224
+            height: 115
+            bg_color: 0x2A2A3A
+            border_width: 0
+            radius: 20
+            on_click:
+              then:
+                - homeassistant.action:
+                    action: switch.toggle
+                    data:
+                      entity_id: switch.your_light_1           # <-- Replace
+            widgets:
+              - label:
+                  align: CENTER
+                  y: -12
+                  text: "\U000F0335"
+                  text_font: mdi_48
+                  text_color: 0xFFDD88
+              - label:
+                  align: BOTTOM_MID
+                  y: -10
+                  text: "Light 1"              # <-- Replace with your light name
+                  text_font: roboto_14
+                  text_color: 0xCCCCCC
+        - button:
+            id: btn_light2
+            x: 244
+            y: 45
+            width: 224
+            height: 115
+            bg_color: 0x2A2A3A
+            border_width: 0
+            radius: 20
+            on_click:
+              then:
+                - homeassistant.action:
+                    action: switch.toggle
+                    data:
+                      entity_id: switch.your_light_2           # <-- Replace
+            widgets:
+              - label:
+                  align: CENTER
+                  y: -12
+                  text: "\U000F1040"
+                  text_font: mdi_48
+                  text_color: 0xFFAACC
+              - label:
+                  align: BOTTOM_MID
+                  y: -10
+                  text: "Light 2"              # <-- Replace with your light name
+                  text_font: roboto_14
+                  text_color: 0xCCCCCC
+        # Row 2
+        - button:
+            id: btn_light3
+            x: 12
+            y: 168
+            width: 224
+            height: 115
+            bg_color: 0x2A2A3A
+            border_width: 0
+            radius: 20
+            on_click:
+              then:
+                - homeassistant.action:
+                    action: light.toggle
+                    data:
+                      entity_id: light.your_light_3            # <-- Replace
+            widgets:
+              - label:
+                  align: CENTER
+                  y: -12
+                  text: "\U000F091C"
+                  text_font: mdi_48
+                  text_color: 0xFFCC66
+              - label:
+                  align: BOTTOM_MID
+                  y: -10
+                  text: "Light 3"              # <-- Replace with your light name
+                  text_font: roboto_14
+                  text_color: 0xCCCCCC
+        - button:
+            id: btn_light4
+            x: 244
+            y: 168
+            width: 224
+            height: 115
+            bg_color: 0x2A2A3A
+            border_width: 0
+            radius: 20
+            on_click:
+              then:
+                - homeassistant.action:
+                    action: switch.toggle
+                    data:
+                      entity_id: switch.your_light_4           # <-- Replace
+            widgets:
+              - label:
+                  align: CENTER
+                  y: -12
+                  text: "\U000F1054"
+                  text_font: mdi_48
+                  text_color: 0x88CCFF
+              - label:
+                  align: BOTTOM_MID
+                  y: -10
+                  text: "Light 4"              # <-- Replace with your light name
+                  text_font: roboto_14
+                  text_color: 0xCCCCCC
+        # Row 3
+        - button:
+            id: btn_light5
+            x: 12
+            y: 291
+            width: 224
+            height: 115
+            bg_color: 0x2A2A3A
+            border_width: 0
+            radius: 20
+            on_click:
+              then:
+                - homeassistant.action:
+                    action: switch.toggle
+                    data:
+                      entity_id: switch.your_light_5           # <-- Replace
+            widgets:
+              - label:
+                  align: CENTER
+                  y: -12
+                  text: "\U000F0769"
+                  text_font: mdi_48
+                  text_color: 0xDDDDFF
+              - label:
+                  align: BOTTOM_MID
+                  y: -10
+                  text: "Light 5"              # <-- Replace with your light name
+                  text_font: roboto_14
+                  text_color: 0xCCCCCC
+        - button:
+            id: btn_light6
+            x: 244
+            y: 291
+            width: 224
+            height: 115
+            bg_color: 0x2A2A3A
+            border_width: 0
+            radius: 20
+            on_click:
+              then:
+                - homeassistant.action:
+                    action: switch.toggle
+                    data:
+                      entity_id: switch.your_light_6           # <-- Replace
+            widgets:
+              - label:
+                  align: CENTER
+                  y: -12
+                  text: "\U000F12BA"
+                  text_font: mdi_48
+                  text_color: 0x88FF88
+              - label:
+                  align: BOTTOM_MID
+                  y: -10
+                  text: "Light 6"              # <-- Replace with your light name
+                  text_font: roboto_14
+                  text_color: 0xCCCCCC
+########################################################
+# PAGE 5 - DOORS
+########################################################
+    - id: page_doors
+      bg_color: 0x111111
+      bg_opa: COVER
+      scrollbar_mode: "OFF"
+      widgets:
+        - label:
+            align: TOP_MID
+            y: 8
+            text: "Doors"
+            text_font: montserrat_22
+            text_color: 0xFFFFFF
+        # Row 1
+        - obj:
+            id: front_door_card
+            x: 12
+            y: 45
+            width: 224
+            height: 115
+            bg_color: 0x1E2A3A
+            border_width: 0
+            radius: 20
+            scrollbar_mode: "OFF"
+            widgets:
+              - label:
+                  id: front_door_icon
+                  x: 18
+                  y: 12
+                  text: "\U000F081B"
+                  text_font: mdi_48
+                  text_color: 0x4488CC
+              - label:
+                  x: 75
+                  y: 14
+                  text: "Front Door"           # <-- Replace with your door name
+                  text_font: roboto_bold_20
+                  text_color: 0xFFFFFF
+              - label:
+                  id: front_door_status
+                  x: 75
+                  y: 42
+                  text: "--"
+                  text_font: roboto_14
+                  text_color: 0x4488CC
+              - label:
+                  id: front_door_time_label
+                  x: 75
+                  y: 62
+                  text: "--"
+                  text_font: roboto_14
+                  text_color: 0x777777
+        - obj:
+            id: door2_card
+            x: 244
+            y: 45
+            width: 224
+            height: 115
+            bg_color: 0x1E2A3A
+            border_width: 0
+            radius: 20
+            scrollbar_mode: "OFF"
+            widgets:
+              - label:
+                  id: door2_icon
+                  x: 18
+                  y: 12
+                  text: "\U000F081B"
+                  text_font: mdi_48
+                  text_color: 0x4488CC
+              - label:
+                  x: 75
+                  y: 14
+                  text: "Door 2"               # <-- Replace with your door name
+                  text_font: roboto_bold_20
+                  text_color: 0xFFFFFF
+              - label:
+                  id: door2_status
+                  x: 75
+                  y: 42
+                  text: "--"
+                  text_font: roboto_14
+                  text_color: 0x4488CC
+              - label:
+                  id: door2_time_label
+                  x: 75
+                  y: 62
+                  text: "--"
+                  text_font: roboto_14
+                  text_color: 0x777777
+        # Row 2
+        - obj:
+            id: door3_card
+            x: 12
+            y: 167
+            width: 224
+            height: 115
+            bg_color: 0x1E2A3A
+            border_width: 0
+            radius: 20
+            scrollbar_mode: "OFF"
+            widgets:
+              - label:
+                  id: door3_icon
+                  x: 18
+                  y: 12
+                  text: "\U000F081B"
+                  text_font: mdi_48
+                  text_color: 0x4488CC
+              - label:
+                  x: 75
+                  y: 14
+                  text: "Door 3"               # <-- Replace with your door name
+                  text_font: roboto_bold_20
+                  text_color: 0xFFFFFF
+              - label:
+                  id: door3_status
+                  x: 75
+                  y: 42
+                  text: "--"
+                  text_font: roboto_14
+                  text_color: 0x4488CC
+              - label:
+                  id: door3_time_label
+                  x: 75
+                  y: 62
+                  text: "--"
+                  text_font: roboto_14
+                  text_color: 0x777777
+        - obj:
+            id: door4_card
+            x: 244
+            y: 167
+            width: 224
+            height: 115
+            bg_color: 0x1E2A3A
+            border_width: 0
+            radius: 20
+            scrollbar_mode: "OFF"
+            widgets:
+              - label:
+                  id: door4_icon
+                  x: 18
+                  y: 12
+                  text: "\U000F081B"
+                  text_font: mdi_48
+                  text_color: 0x4488CC
+              - label:
+                  x: 75
+                  y: 14
+                  text: "Door 4"               # <-- Replace with your door name
+                  text_font: roboto_bold_20
+                  text_color: 0xFFFFFF
+              - label:
+                  id: door4_status
+                  x: 75
+                  y: 42
+                  text: "--"
+                  text_font: roboto_14
+                  text_color: 0x4488CC
+              - label:
+                  id: door4_time_label
+                  x: 75
+                  y: 62
+                  text: "--"
+                  text_font: roboto_14
+                  text_color: 0x777777
+        # Row 3
+        - obj:
+            id: door5_card
+            x: 12
+            y: 289
+            width: 224
+            height: 115
+            bg_color: 0x1E2A3A
+            border_width: 0
+            radius: 20
+            scrollbar_mode: "OFF"
+            widgets:
+              - label:
+                  id: door5_icon
+                  x: 18
+                  y: 12
+                  text: "\U000F081B"
+                  text_font: mdi_48
+                  text_color: 0x4488CC
+              - label:
+                  x: 75
+                  y: 14
+                  text: "Door 5"               # <-- Replace with your door name
+                  text_font: roboto_bold_20
+                  text_color: 0xFFFFFF
+              - label:
+                  id: door5_status
+                  x: 75
+                  y: 42
+                  text: "--"
+                  text_font: roboto_14
+                  text_color: 0x4488CC
+              - label:
+                  id: door5_time_label
+                  x: 75
+                  y: 62
+                  text: "--"
+                  text_font: roboto_14
+                  text_color: 0x777777
+########################################################
+# PAGE 6 - SCREENSAVER
+########################################################
+    - id: page_screensaver
+      bg_color: 0x000000
+      bg_opa: COVER
+      scrollbar_mode: "OFF"
+      widgets:
+        - label:
+            id: ss_time_label
+            align: TOP_MID
+            y: 100
+            text: "--:--"
+            text_font: montserrat_light_72
+            text_color: 0xFFFFFF
+        - label:
+            id: ss_ampm_label
+            align: TOP_MID
+            y: 175
+            text: ""
+            text_font: montserrat_18
+            text_color: 0x666666
+        - label:
+            id: ss_date_label
+            align: TOP_MID
+            y: 200
+            text: "---"
+            text_font: montserrat_24
+            text_color: 0x888888
+        - obj:
+            align: TOP_MID
+            y: 260
+            width: 400
+            height: 80
+            bg_opa: TRANSP
+            border_width: 0
+            scrollbar_mode: "OFF"
+            pad_all: 0
+            widgets:
+              - label:
+                  id: ss_weather_icon
+                  x: 60
+                  y: 5
+                  text: "\U000F0599"
+                  text_font: mdi_64
+                  text_color: 0x44BBFF
+              - label:
+                  id: ss_temp_label
+                  x: 140
+                  y: 8
+                  text: "--°F"
+                  text_font: montserrat_48
+                  text_color: 0xFFFFFF
+              - label:
+                  id: ss_weather_text
+                  x: 140
+                  y: 55
+                  text: "..."
+                  text_font: montserrat_18
+                  text_color: 0x888888
